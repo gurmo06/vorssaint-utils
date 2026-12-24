@@ -47,7 +47,7 @@ if (( DEV )); then
     EXECUTABLE="VorssaintDeveloper"
     APP_BUNDLE_ID="com.vorssaint.utils.dev"
     BUILD_VARIANT_FLAGS=(-D VORSSAINT_DEVELOPMENT)
-    APP_OPTIMIZATION_FLAGS=(-Onone)
+    APP_OPTIMIZATION_FLAGS=(-O)
     BUILD_CONFIGURATION="debug"
 else
     APP_NAME="Vorssaint"
