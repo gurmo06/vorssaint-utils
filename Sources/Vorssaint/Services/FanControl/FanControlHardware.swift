@@ -13,8 +13,7 @@ enum FanControlHardwareError: Error {
 
 /// The only SMC write policy used by Fan Control. It discovers the keys the
 /// hardware actually exposes, accepts only sane reported bounds, and writes
-/// only a validated cooling level or automatic mode. There is no arbitrary key
-/// or RPM entry point.
+/// only validated cooling levels, the guarded fan-stop target or automatic mode.
 final class FanControlHardware {
     private struct TelemetryFan {
         let index: Int
@@ -37,12 +36,19 @@ final class FanControlHardware {
         let gpu: [SMCClient.Key]
     }
 
+    private enum FanMotionCheck {
+        case stopping(until: TimeInterval)
+        case stopped
+        case starting(until: TimeInterval)
+    }
+
     private let client: SMCClient
     private var controlledFans: [Fan]?
     private var telemetryFans: [TelemetryFan]?
     private var cachedForceTestKey: SMCClient.Key?
     private var didDiscoverForceTestKey = false
     private var activeTargets: [Double] = []
+    private var fanMotionCheck: FanMotionCheck?
     private var temperatureKeys: TemperatureKeys?
     private let temperaturePlatform = TemperatureSensorSelector.currentPlatform()
 
@@ -182,6 +188,73 @@ final class FanControlHardware {
             throw FanControlHardwareError.operationFailed
         }
         activeTargets = targets
+        switch fanMotionCheck {
+        case .stopping, .stopped:
+            fanMotionCheck = .starting(until: ProcessInfo.processInfo.systemUptime + FanControlPolicy.fanTransitionTime)
+        case .starting, nil:
+            break
+        }
+    }
+
+    func requestFanStop(fromAutomatic: Bool) throws {
+        let fans = try discoverControlledFans()
+        guard fans.allSatisfy({ $0.minimumRPM > 0 }) else {
+            throw FanControlHardwareError.unsupported
+        }
+        if case .starting = fanMotionCheck { throw FanControlHardwareError.unsafeControlState }
+        if fromAutomatic {
+            try validateAutomaticControl()
+        } else {
+            guard verifyCooling(fans, targets: activeTargets) else {
+                throw FanControlHardwareError.unsafeControlState
+            }
+            if let forceTest = forceTestKey(), try byteValue(forceTest) != 0 {
+                throw FanControlHardwareError.unsupported
+            }
+        }
+        // Try the direct mode/target pair once. Give up if firmware takes the
+        // fans back. Fan stop does not engage the force-test unlock.
+        let succeeded = fans.allSatisfy { fan in
+            if fromAutomatic { return writeManualPair(for: fan, target: 0) }
+            guard (try? modeValue(fan.mode)) == 1 else { return false }
+            return setValue(0, for: fan.target, attempts: 1)
+        }
+        let targets = Array(repeating: 0.0, count: fans.count)
+        guard succeeded, verifyCooling(fans, targets: targets, attempts: 3) else {
+            throw FanControlHardwareError.unsafeControlState
+        }
+        activeTargets = targets
+        fanMotionCheck = .stopping(until: ProcessInfo.processInfo.systemUptime + FanControlPolicy.fanTransitionTime)
+        guard fanStopIsIntact() else { throw FanControlHardwareError.unsafeControlState }
+    }
+
+    func fanStopIsIntact() -> Bool {
+        guard let fans = try? discoverControlledFans(),
+              verifyCooling(fans, targets: activeTargets),
+              let speeds = actualSpeeds(for: fans) else { return false }
+        if speeds.allSatisfy({ $0 == 0 }) {
+            fanMotionCheck = .stopped
+            return true
+        }
+        guard case .stopping(let deadline) = fanMotionCheck else { return false }
+        return ProcessInfo.processInfo.systemUptime < deadline
+    }
+
+    func fanRestartIsIntact() -> Bool {
+        guard case .starting(let deadline) = fanMotionCheck else { return true }
+        guard let fans = try? discoverControlledFans(),
+              verifyCooling(fans, targets: activeTargets),
+              let speeds = actualSpeeds(for: fans) else { return false }
+        if speeds.allSatisfy({ $0 > 0 }) {
+            fanMotionCheck = nil
+            return true
+        }
+        return ProcessInfo.processInfo.systemUptime < deadline
+    }
+
+    private func actualSpeeds(for fans: [Fan]) -> [Double]? {
+        FanControlPolicy.telemetryReadings(expectedCount: fans.count,
+                                          readings: fans.map { client.readValue($0.actual) })
     }
 
     /// A user's change to an active session. Unlike the watchdog's hold, any
@@ -217,8 +290,16 @@ final class FanControlHardware {
     func restoreAutomatic() -> Bool {
         guard let fans = try? discoverControlledFans() else { return false }
         for fan in fans {
-            // Preserve the last safe target if firmware rejects the mode change.
-            _ = setMode(0, for: fan, attempts: 20)
+            if !setMode(0, for: fan, attempts: 1),
+               (try? modeValue(fan.mode)) == 1,
+               (client.readValue(fan.target) ?? 0) <= 0 {
+                // A failed handoff must not leave a zero target in manual mode.
+                // This also covers recovery after a daemon restart.
+                _ = setValue(fan.maximumRPM, for: fan.target, attempts: 3)
+            }
+            if (try? modeValue(fan.mode)).map(FanControlPolicy.isAutomaticMode) != true {
+                _ = setMode(0, for: fan, attempts: 19)
+            }
         }
         if let forceTest = forceTestKey() {
             _ = setByte(0, for: forceTest, attempts: 20)
@@ -227,7 +308,10 @@ final class FanControlHardware {
             (try? modeValue(fan.mode)).map(FanControlPolicy.isAutomaticMode) == true
         }
         let forceTestOff = forceTestKey().map { (try? byteValue($0)) == 0 } ?? true
-        if automatic && forceTestOff { activeTargets.removeAll() }
+        if automatic && forceTestOff {
+            activeTargets.removeAll()
+            fanMotionCheck = nil
+        }
         return automatic && forceTestOff
     }
 

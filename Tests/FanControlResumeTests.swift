@@ -824,6 +824,13 @@ enum FanControlResumeContract {
         reset(stored: nil)
         checkWaitingCurveAcrossSleep(suite)
         reset(stored: nil)
+        checkFanStopAcrossSleep(suite)
+        MainActor.assumeIsolated { checkFanStopPoint(suite) }
+        for exiting in [false, true] {
+            reset(stored: nil)
+            checkCoolFanStopResume(suite, exiting: exiting)
+        }
+        reset(stored: nil)
         checkContestedWake(suite)
         reset(stored: nil)
         checkSleepDuringResumeRetry(suite)
@@ -885,7 +892,7 @@ enum FanControlResumeContract {
                 systemControlUnconfirmed: service.awaitingSystemControl, interruption: service.interruption,
                 mode: mode, coolingLevel: .constant(defaults.values[DefaultsKey.fanControlCoolingLevel] as? Int ?? 100),
                 curves: .constant([FanControlConfiguration.defaultCurve]),
-                activationEnabled: .constant(false),
+                stopFansWhenCool: .constant(false),
                 activationTemperature: .constant(FanControlPolicy.defaultActivationTemperature),
                 handoffDelta: .constant(FanControlPolicy.defaultHandoffDelta),
                 resume: .constant(defaults.bool(forKey: DefaultsKey.fanControlResume)),
@@ -1903,7 +1910,16 @@ enum FanControlResumeContract {
         let service = Service.shared
         let session = UUID()
         let curve = FanControlConfiguration.curve([FanControlConfiguration.defaultCurve],
-                                                  activationTemperature: 65, handoffDelta: 5)
+                                                  activationTemperature: 60, handoffDelta: 5,
+                                                  stopFansWhenCool: true)
+        helper.hardware?.temperatures = [
+            .init(source: .hottestSoC, celsius: 54),
+            .init(source: .hottestCPU, celsius: 54),
+            .init(source: .hottestGPU, celsius: 45),
+        ]
+        let clock = FanControlRecoveryContract.ProcessInfo.processInfo
+        clock.thermalState = .fair
+        defer { clock.thermalState = .nominal }
         let defaults = UserDefaults.standard
         defaults.set(FanControlMode.curve.rawValue, forKey: DefaultsKey.fanControlMode)
         connect(service, to: helper, session: session)
@@ -1921,6 +1937,7 @@ enum FanControlResumeContract {
         service.workspaceDidWake()
         suite.expect(service.proxy.writes == [curve, curve] && service.snapshot.isWaitingForCurveActivation
                         && helper.owner == session && helper.hardware?.updates.isEmpty == true
+                        && helper.hardware?.fanStops == 0
                         && defaults.string(forKey: DefaultsKey.fanControlMode) == FanControlMode.curve.rawValue,
                      "a confirmed waiting curve resumes at wake and preserves the selected mode")
 
@@ -1928,6 +1945,123 @@ enum FanControlResumeContract {
         suite.expect(service.proxy.restores == 1 && !service.snapshot.isCooling && helper.owner == nil
                         && helper.hardware?.restores == 0 && Service.resumableConfiguration == nil,
                      "an explicit return to System stops a waiting curve without a hardware write or a pending resume")
+    }
+
+    @MainActor private static func checkFanStopPoint(_ suite: TestSuite) {
+        var rules = [FanControlConfiguration.defaultCurve]
+        var cutoff: Int?
+        let stop = Binding<Int?>(get: { cutoff }, set: { cutoff = $0 })
+        let editor = FanControlCurveEditor(strings: FanControlFeatureStrings.enUS,
+                                           curves: .init(get: { rules }, set: { rules = $0 }),
+                                           stopTemperature: stop, snapshot: .empty,
+                                           temperatureUnit: .celsius, disabled: false)
+        let speed = editor.levelBinding(curveIndex: 0, pointIndex: 0)
+        let down = FanControlCurveEditor.stopStep
+        suite.expect(speed.wrappedValue == 0 && cutoff == nil
+                        && editor.levelRange(curveIndex: 0, pointIndex: 0).lowerBound == -FanControlPolicy.coolingLevelStep,
+                     "the first speed selector offers one distinct step below the ordinary 0% minimum")
+        speed.wrappedValue = down
+        suite.expect(speed.wrappedValue == down && cutoff == 50 && rules[0].points[0].coolingLevel == 0
+                        && FanControlPolicy.validCurves(rules),
+                     "selecting 0 RPM links the cutoff to the first point and keeps percentage interpolation valid")
+        editor.temperatureBinding(curveIndex: 0, pointIndex: 0).wrappedValue = 55
+        suite.expect(cutoff == 55 && rules[0].points[0].temperature == 55,
+                     "editing the stop point moves the activation threshold")
+        speed.wrappedValue = 0
+        suite.expect(cutoff == nil && speed.wrappedValue == 0, "stepping up to 0% removes the stop request")
+        let graph = FanControlCurveGraph(points: .init(get: { rules[0].points }, set: { rules[0].points = $0 }),
+                                          stopTemperature: stop, zeroRPM: "0 RPM", accessibilityLabel: "", disabled: false)
+        let size = CGSize(width: 192, height: 92)
+        graph.movePoint(at: 0, to: CGPoint(x: 86, y: 71), in: size)
+        suite.expect(cutoff == nil && speed.wrappedValue == 0, "dragging to the 0% gridline retains minimum RPM")
+        graph.movePoint(at: 0, to: CGPoint(x: 86, y: 86), in: size)
+        suite.expect(cutoff == 60 && speed.wrappedValue == down, "the graph's lower band selects 0 RPM at the dragged temperature")
+        graph.movePoint(at: 0, to: CGPoint(x: 86, y: 71), in: size)
+        suite.expect(cutoff == nil && speed.wrappedValue == 0, "dragging back to 0% clears fan stop")
+
+        rules[0].points = [.init(temperature: 90, coolingLevel: 0), .init(temperature: 105, coolingLevel: 100)]
+        speed.wrappedValue = down
+        editor.temperatureBinding(curveIndex: 0, pointIndex: 0).wrappedValue = 91
+        suite.expect(cutoff == 90 && rules[0].points[0].temperature == 90,
+                     "the editor enforces the maximum fan stop temperature")
+        speed.wrappedValue = 0
+        editor.temperatureBinding(curveIndex: 0, pointIndex: 0).wrappedValue = 91
+        suite.expect(!editor.levelRange(curveIndex: 0, pointIndex: 0).contains(down)
+                        && !editor.levelRange(curveIndex: 0, pointIndex: 1).contains(down),
+                     "later points and temperatures over the limit cannot request a fan stop")
+    }
+
+    private static func checkCoolFanStopResume(_ suite: TestSuite, exiting: Bool) {
+        let helper = idleHelper()
+        let original = Service.shared
+        let curve = FanControlConfiguration.curve([FanControlConfiguration.defaultCurve],
+                                                  activationTemperature: 50, handoffDelta: 5,
+                                                  stopFansWhenCool: true)
+        UserDefaults.standard.set(FanControlMode.curve.rawValue, forKey: DefaultsKey.fanControlMode)
+        helper.hardware?.temperatures = [
+            .init(source: .hottestSoC, celsius: 44),
+            .init(source: .hottestCPU, celsius: 44),
+            .init(source: .hottestGPU, celsius: 40),
+        ]
+        connect(original, to: helper, session: UUID())
+        original.applyConfiguration(curve)
+        if exiting {
+            Service.restoreBeforeTerminationIfNeeded()
+        } else {
+            original.workspaceWillSleep()
+        }
+        suite.expect(Service.resumableConfiguration == curve && helper.owner == nil
+                        && helper.hardware?.isManual == false && !helper.ownership.marker,
+                     "a stopped curve saves its delta only after the helper confirms release (exit=\(exiting))")
+        if exiting {
+            Service.shared = Service()
+            connect(Service.shared, to: helper, session: UUID())
+            Service.recoverIfNeeded()
+        } else {
+            original.workspaceDidWake()
+        }
+        let resumed = Service.shared
+        suite.expect(resumed.snapshot.isRequestingFanStop == true && helper.hardware?.fanStops == 2
+                        && resumed.activeConfiguration == curve && Service.resumableConfiguration == nil,
+                     "a fresh cool sample resumes the applied 0 RPM point and custom delta (exit=\(exiting))")
+        helper.hardware?.temperatures = [
+            .init(source: .hottestSoC, celsius: 60),
+            .init(source: .hottestCPU, celsius: 60),
+            .init(source: .hottestGPU, celsius: 45),
+        ]
+        helper.watchdogTick()
+        suite.expect(helper.coolingLevel == 50, "the resumed stopped curve continues monitoring and restarts cooling")
+    }
+
+    private static func checkFanStopAcrossSleep(_ suite: TestSuite) {
+        let helper = idleHelper()
+        let service = Service.shared
+        let curve = FanControlConfiguration.curve([FanControlConfiguration.defaultCurve],
+                                                  activationTemperature: 60, stopFansWhenCool: true)
+        helper.hardware?.temperatures = [
+            .init(source: .hottestSoC, celsius: 55),
+            .init(source: .hottestCPU, celsius: 55),
+            .init(source: .hottestGPU, celsius: 45),
+        ]
+        connect(service, to: helper, session: UUID())
+        service.applyConfiguration(curve)
+        suite.expect(service.snapshot.isRequestingFanStop == true && helper.hardware?.fanStops == 1,
+                     "a cool curve can stop the fans before sleep")
+
+        service.workspaceWillSleep()
+        suite.expect(service.proxy.ownedRestores == 1 && Service.resumableConfiguration == curve
+                        && helper.hardware?.isManual == false && !helper.ownership.marker,
+                     "sleep confirms automatic mode before recording the stopped curve for resume")
+
+        helper.hardware?.temperatures = [
+            .init(source: .hottestSoC, celsius: 62),
+            .init(source: .hottestCPU, celsius: 62),
+            .init(source: .hottestGPU, celsius: 45),
+        ]
+        service.workspaceDidWake()
+        suite.expect(service.proxy.writes == [curve, curve] && service.snapshot.coolingLevel == 60
+                        && service.snapshot.isRequestingFanStop == nil && helper.hardware?.fanStops == 1,
+                     "wake evaluates fresh temperatures before deciding whether to stop the fans")
     }
 
     private static func checkContestedWake(_ suite: TestSuite) {

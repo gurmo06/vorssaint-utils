@@ -167,7 +167,49 @@ enum FanControlHardwareContract {
                      "a missing GPU reading and a reclaimed fan restore both fans on the first tick without any manual write")
     }
 
+    private static func checkFanStop(_ suite: TestSuite) {
+        let (hardware, state) = fresh()
+        state.bytes["Ftst"] = [0]
+        suite.expect((try? hardware.requestFanStop(fromAutomatic: true)) != nil
+                        && state.values["F0Tg"] == 0 && state.values["F1Tg"] == 0
+                        && state.values["F0Mn"] == 1_200 && state.values["F1Mn"] == 1_200
+                        && !state.writes.contains { $0.key == "Ftst" },
+                     "fan stop requests literal zero targets without changing the minimum or force-test")
+        state.values["F0Ac"] = 0
+        suite.expect(hardware.fanStopIsIntact(), "a spinning fan is allowed time to slow down")
+        state.values["F1Ac"] = 0
+        suite.expect(hardware.fanStopIsIntact(), "both measured speeds confirm the stop")
+        suite.expect((try? hardware.holdCooling(level: 0)) != nil && hardware.fanRestartIsIntact()
+                        && state.values["F0Tg"] == 1_200 && state.values["F1Tg"] == 1_200,
+                     "resuming a regular curve at 0% requests the minimum spinning speed")
+        state.values["F0Ac"] = 1_200
+        ProcessInfo.processInfo.systemUptime += FanControlPolicy.fanTransitionTime
+        suite.expect(!hardware.fanRestartIsIntact(), "a single fan stuck at zero fails restart verification")
+        state.values["F1Ac"] = 1_200
+        suite.expect(hardware.fanRestartIsIntact(), "measured spin-up on both fans confirms restart")
+
+        let (stillSpinning, spinningState) = fresh()
+        suite.expect((try? stillSpinning.requestFanStop(fromAutomatic: true)) != nil,
+                     "a valid zero target starts a spin-down check")
+        ProcessInfo.processInfo.systemUptime += FanControlPolicy.fanTransitionTime
+        suite.expect(!stillSpinning.fanStopIsIntact() && spinningState.values["F1Tg"] == 0,
+                     "zero targets alone cannot verify a fan stop after the deadline")
+
+        let (recovery, recoveryState) = fresh()
+        // A fresh helper can recover from the hardware's mode and target alone.
+        recoveryState.bytes["F0md"] = [1]
+        recoveryState.bytes["F1md"] = [1]
+        recoveryState.rejectWrite = { $0.key == "F0md" && $0.value == 0 }
+        suite.expect(!recovery.restoreAutomatic() && recoveryState.values["F0Tg"] == 5_800
+                        && recoveryState.bytes["F1md"] == [0],
+                     "a refused handoff leaves a positive cooling target and releases the other fan")
+        recoveryState.rejectWrite = nil
+        suite.expect(recovery.restoreAutomatic() && recoveryState.automatic,
+                     "the recovery retry finishes after the mode write becomes available")
+    }
+
     static func run(_ suite: TestSuite) {
+        checkFanStop(suite)
         sensorLossDuringReclaim(suite)
         let (healthy, healthyState) = fresh()
         let started = try? healthy.startCooling(level: 50)

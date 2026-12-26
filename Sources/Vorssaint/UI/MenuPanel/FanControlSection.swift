@@ -11,7 +11,7 @@ struct FanControlSection: View {
         FanControlPolicy.defaultCoolingLevel
     @AppStorage(DefaultsKey.fanControlCurves) private var curvesStorage =
         FanControlConfiguration.defaultCurvesStorage
-    @AppStorage(DefaultsKey.fanControlActivationEnabled) private var activationEnabled = false
+    @AppStorage(DefaultsKey.fanControlStopFansWhenCool) private var stopFansWhenCool = false
     @AppStorage(DefaultsKey.fanControlActivationTemperature) private var activationTemperature =
         FanControlPolicy.defaultActivationTemperature
     @AppStorage(DefaultsKey.fanControlHandoffDelta) private var handoffDelta = FanControlPolicy.defaultHandoffDelta
@@ -39,7 +39,7 @@ struct FanControlSection: View {
                                   mode: modeBinding,
                                   coolingLevel: $coolingLevel,
                                   curves: curvesBinding,
-                                  activationEnabled: $activationEnabled,
+                                  stopFansWhenCool: $stopFansWhenCool,
                                   activationTemperature: $activationTemperature,
                                   handoffDelta: $handoffDelta,
                                   resume: $resume,
@@ -96,7 +96,7 @@ struct FanControlCardContent: View {
     @Binding var mode: FanControlMode
     @Binding var coolingLevel: Int
     @Binding var curves: [FanControlCurve]
-    @Binding var activationEnabled: Bool
+    @Binding var stopFansWhenCool: Bool
     @Binding var activationTemperature: Int
     @Binding var handoffDelta: Int
     @Binding var resume: Bool
@@ -135,12 +135,15 @@ struct FanControlCardContent: View {
                 case .manual:
                     manualControl
                 case .curve:
-                    curveActivationControl
                     FanControlCurveEditor(strings: strings,
                                           curves: $curves,
+                                          stopTemperature: stopTemperatureBinding,
                                           snapshot: snapshot,
                                           temperatureUnit: temperatureUnit,
                                           disabled: isWorking)
+                    if let temperature = stopTemperatureBinding.wrappedValue {
+                        fanStopDeltaControl(at: temperature)
+                    }
                     if !curveCanRun {
                         Text(strings.curveUnavailable)
                             .font(.system(size: 9.5))
@@ -339,8 +342,9 @@ struct FanControlCardContent: View {
                 Button(strings.applyCurve) {
                     applyConfiguration(.curve(
                         curves,
-                        activationTemperature: activationEnabled ? activationTemperatureBinding.wrappedValue : nil,
-                        handoffDelta: activationEnabled ? handoffDeltaBinding.wrappedValue : nil
+                        activationTemperature: stopTemperatureBinding.wrappedValue,
+                        handoffDelta: stopFansWhenCool ? handoffDeltaBinding.wrappedValue : nil,
+                        stopFansWhenCool: stopFansWhenCool
                     ))
                 }
                 .buttonStyle(.borderedProminent)
@@ -354,6 +358,9 @@ struct FanControlCardContent: View {
     private var statusText: String {
         if systemControlUnconfirmed { return strings.controlUnconfirmed }
         guard snapshot.isCooling else { return strings.systemControl }
+        if snapshot.isRequestingFanStop == true {
+            return "\(strings.customCurve) · \(String(format: strings.targetRPMFormat, 0))"
+        }
         if snapshot.isWaitingForCurveActivation { return strings.curveWaitingForActivation }
         let level = snapshot.coolingLevel ?? FanControlPolicy.defaultCoolingLevel
         switch snapshot.configuration?.mode ?? .manual {
@@ -435,11 +442,14 @@ struct FanControlCardContent: View {
         )
     }
 
-    private var activationTemperatureBinding: Binding<Int> {
-        let range = FanControlPolicy.activationTemperatureRange
+    private var stopTemperatureBinding: Binding<Int?> {
+        let range = FanControlPolicy.fanStopActivationRange
         return Binding(
-            get: { min(max(activationTemperature, range.lowerBound), range.upperBound) },
-            set: { activationTemperature = $0 }
+            get: { stopFansWhenCool ? min(max(activationTemperature, range.lowerBound), range.upperBound) : nil },
+            set: { temperature in
+                if let temperature { activationTemperature = temperature }
+                stopFansWhenCool = temperature != nil
+            }
         )
     }
 
@@ -451,43 +461,28 @@ struct FanControlCardContent: View {
         )
     }
 
-    @ViewBuilder
-    private var curveActivationControl: some View {
-        Toggle(strings.curveSystemControlWhenCool, isOn: $activationEnabled)
-            .font(.system(size: 10.5, weight: .medium))
-            .toggleStyle(.switch)
-            .controlSize(.mini)
-            .disabled(isWorking)
-        if activationEnabled {
-            let temperature = activationTemperatureBinding.wrappedValue
-            let delta = handoffDeltaBinding.wrappedValue
-            let start = MetricFormat.temperature(Double(temperature), unit: temperatureUnit)
-            let release = MetricFormat.temperature(Double(temperature - delta),
-                                                   unit: temperatureUnit)
-            Stepper(value: activationTemperatureBinding, in: FanControlPolicy.activationTemperatureRange) {
-                Text(String(format: strings.curveActivationTemperaturesFormat, start, release))
-                    .font(.system(size: 10))
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-            .controlSize(.mini)
-            .accessibilityValue(start)
-            .disabled(isWorking)
-
-            let difference = MetricFormat.temperatureDifference(Double(delta), unit: temperatureUnit)
+    private func fanStopDeltaControl(at temperature: Int) -> some View {
+        let delta = handoffDeltaBinding.wrappedValue
+        let difference = MetricFormat.temperatureDifference(Double(delta), unit: temperatureUnit)
+        let start = MetricFormat.temperature(Double(temperature), unit: temperatureUnit)
+        let release = MetricFormat.temperature(Double(temperature - delta), unit: temperatureUnit)
+        return VStack(alignment: .leading, spacing: 4) {
             Stepper(value: handoffDeltaBinding, in: FanControlPolicy.handoffDeltaRange) {
-                Text(String(format: strings.curveHandoffDeltaFormat, difference))
-                    .font(.system(size: 10))
-                    .fixedSize(horizontal: false, vertical: true)
+                Text(String(format: strings.curveFanStopDeltaFormat, difference))
             }
             .controlSize(.mini)
             .disabled(isWorking)
+            Text(String(format: strings.curveFanStopTemperaturesFormat, start, release))
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
         }
+        .font(.system(size: 10))
     }
 
     private var curveCanRun: Bool {
         guard FanControlPolicy.validCurves(curves) else { return false }
         let available = snapshot.availableTemperatureSources
-        return (!activationEnabled || available.contains(.hottestSoC))
+        return (!stopFansWhenCool || available.isSuperset(of: [.hottestSoC, .hottestCPU, .hottestGPU]))
             && curves.allSatisfy { available.contains($0.sensor) }
     }
 }

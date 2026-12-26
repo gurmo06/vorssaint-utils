@@ -95,7 +95,8 @@ private final class FanControlController {
     private var verificationFailures = 0
     private var temperatureFailures = 0
     private var lastStopReason: FanControlStopReason?
-    private var coolingLevel: Int?  // nil while macOS controls the fans
+    private var activeTarget: FanControlPolicy.Target = .system
+    private var coolingLevel: Int? { activeTarget.coolingLevel }
     private var activeConfiguration: FanControlConfiguration?
     private var connectionCount = 0
     private var idleGeneration = 0
@@ -264,15 +265,17 @@ private final class FanControlController {
             ownership.release()
             return .failure(.unsupportedHardware)
         }
+        var attemptedFanStop = false
         do {
             guard let target = requestedTarget(for: configuration, hardware: control) else {
                 finishFailedStart(mayHaveChangedHardware: false)
                 return .failure(.controlFailed, retryableApply: true)
             }
-            if case .cooling(let level) = target {
-                try startManualCooling(level: level, hardware: control)
+            if target != .system {
+                attemptedFanStop = target == .fansOff
+                try startManualControl(target, hardware: control)
             } else {
-                coolingLevel = nil
+                activeTarget = .system
             }
             owner = id
             isCooling = true
@@ -300,15 +303,27 @@ private final class FanControlController {
         } catch {
             finishFailedStart(mayHaveChangedHardware: ownership.markerExists())
             return .failure(.controlFailed, snapshot: currentSnapshot(),
-                            localStopReason: isRecovering ? .recovery : nil, retryableApply: !isRecovering)
+                            localStopReason: isRecovering ? .recovery : nil,
+                            retryableApply: !isRecovering && !attemptedFanStop)
         }
     }
 
     private func updateActiveConfiguration(_ configuration: FanControlConfiguration,
                                            duration: TimeInterval?) -> FanControlResponse {
         if hardware == nil { hardware = FanControlHardware() }
+        if activeTarget == .fansOff, restoreIfFanStopUnsafe() {
+            return .failure(.controlFailed, snapshot: currentSnapshot(), localStopReason: lastStopReason)
+        }
+        if hardware?.fanRestartIsIntact() == false {
+            _ = performRestore(reason: .hardwareChanged)
+            return .failure(.controlFailed, snapshot: currentSnapshot(), localStopReason: .hardwareChanged)
+        }
         guard let hardware,
               let target = requestedTarget(for: configuration, hardware: hardware) else {
+            if activeTarget == .fansOff {
+                _ = performRestore(reason: .temperatureUnavailable)
+                return .failure(.controlFailed, snapshot: currentSnapshot(), localStopReason: .temperatureUnavailable)
+            }
             return .failure(.controlFailed, snapshot: currentSnapshot())
         }
         do {
@@ -318,12 +333,14 @@ private final class FanControlController {
                     return .failure(.controlFailed, snapshot: currentSnapshot(), localStopReason: .hardwareChanged)
                 }
             case .cooling(let level):
-                if coolingLevel == nil {
-                    try startManualCooling(level: level, hardware: hardware)
+                if activeTarget == .system {
+                    try startManualControl(target, hardware: hardware)
                 } else {
                     _ = try hardware.updateCooling(level: level)
-                    coolingLevel = level
+                    activeTarget = target
                 }
+            case .fansOff:
+                try stopFansIfNeeded(hardware: hardware)
             }
             activeConfiguration = configuration
             let uptime = ProcessInfo.processInfo.systemUptime
@@ -349,23 +366,32 @@ private final class FanControlController {
         case .manual:
             return .cooling(configuration.manualLevel)
         case .curve:
+            let sameThreshold = activeConfiguration?.activationTemperature == configuration.activationTemperature
+                && activeConfiguration?.stopFansWhenCool == configuration.stopFansWhenCool
             return FanControlPolicy.curveTarget(
                 configuration: configuration,
                 sample: hardware.readTemperatures(),
-                hasManualControl: coolingLevel != nil
-                    && activeConfiguration?.activationTemperature == configuration.activationTemperature,
+                currentTarget: sameThreshold ? activeTarget : .system,
+                thermalState: ProcessInfo.processInfo.thermalState,
                 previousLevel: previousLevel
             )
         }
     }
 
-    private func startManualCooling(level: Int, hardware: FanControlHardware) throws {
+    private func startManualControl(_ target: FanControlPolicy.Target, hardware: FanControlHardware) throws {
         // Another controller could have taken over while the curve was waiting.
         if isCooling { try hardware.validateAutomaticControl() }
         guard ownership.createMarker() else { throw FanControlHardwareError.operationFailed }
         do {
-            _ = try hardware.startCooling(level: level)
-            coolingLevel = level
+            if let level = target.coolingLevel {
+                _ = try hardware.startCooling(level: level)
+            } else {
+                guard ProcessInfo.processInfo.thermalState == .nominal else {
+                    throw FanControlHardwareError.unsupported
+                }
+                try hardware.requestFanStop(fromAutomatic: true)
+            }
+            activeTarget = target
         } catch let error as FanControlHardwareError {
             switch error {
             case .alreadyControlled, .noFans, .unsupported:
@@ -378,8 +404,23 @@ private final class FanControlController {
         }
     }
 
+    private func stopFansIfNeeded(hardware: FanControlHardware) throws {
+        switch activeTarget {
+        case .system:
+            try startManualControl(.fansOff, hardware: hardware)
+        case .cooling:
+            guard ProcessInfo.processInfo.thermalState == .nominal else {
+                throw FanControlHardwareError.operationFailed
+            }
+            try hardware.requestFanStop(fromAutomatic: false)
+            activeTarget = .fansOff
+        case .fansOff:
+            break
+        }
+    }
+
     private func yieldToSystemIfNeeded() -> Bool {
-        coolingLevel == nil || performRestore(reason: .hardwareChanged, keepingSession: true)
+        activeTarget == .system || performRestore(reason: .hardwareChanged, keepingSession: true)
     }
 
     private func finishFailedStart(mayHaveChangedHardware: Bool) {
@@ -405,12 +446,12 @@ private final class FanControlController {
             ownership.release()
             return true
         }
-        let alreadyYielded = isCooling && coolingLevel == nil && !ownership.markerExists() && !isRecovering
+        let alreadyYielded = isCooling && activeTarget == .system && !ownership.markerExists() && !isRecovering
         if !alreadyYielded, hardware == nil { hardware = FanControlHardware() }
         let restored = alreadyYielded || (hardware?.restoreAutomatic() == true && ownership.removeMarker())
         if restored, keepingSession {
             // Keep the owner and heartbeat while macOS controls the fans.
-            coolingLevel = nil
+            activeTarget = .system
             verificationFailures = 0
             return true
         }
@@ -419,7 +460,7 @@ private final class FanControlController {
         isRecovering = !restored
         isCooling = false
         owner = nil
-        coolingLevel = nil
+        activeTarget = .system
         activeConfiguration = nil
         endsAt = nil
         endsAtUptime = nil
@@ -476,7 +517,7 @@ private final class FanControlController {
             stopWatchdogIfIdle()
             return
         }
-        var target = coolingLevel.map(FanControlPolicy.Target.cooling)
+        var target = activeTarget
         if let configuration = activeConfiguration, configuration.mode == .curve {
             if let hardware, let requested = requestedTarget(for: configuration, hardware: hardware,
                                                             previousLevel: coolingLevel) {
@@ -488,6 +529,11 @@ private final class FanControlController {
         }
         // Check the previous targets even when the curve is changing level.
         // A successful write cannot prove that firmware will leave them in place.
+        if activeTarget == .fansOff, restoreIfFanStopUnsafe() { return }
+        if hardware?.fanRestartIsIntact() == false {
+            _ = performRestore(reason: .hardwareChanged)
+            return
+        }
         let controlIntact = coolingLevel == nil || hardware?.coolingIsIntact() == true
         if !controlIntact { verificationFailures += 1 }
         if let reason = watchdogStopReason() {
@@ -504,14 +550,21 @@ private final class FanControlController {
             }
             return
         }
-        guard let hardware, let target else { return }
-        guard case .cooling(let level) = target else {
+        guard let hardware else { return }
+        if target == .system {
             if yieldToSystemIfNeeded(), let reason = watchdogStopReason() { _ = performRestore(reason: reason) }
             return
         }
-        if coolingLevel == nil {
+        if target == .fansOff || coolingLevel == nil {
             do {
-                try startManualCooling(level: level, hardware: hardware)
+                if target == .fansOff {
+                    try stopFansIfNeeded(hardware: hardware)
+                } else if activeTarget == .system {
+                    try startManualControl(target, hardware: hardware)
+                } else if let level = target.coolingLevel {
+                    try hardware.holdCooling(level: level)
+                    activeTarget = target
+                }
             } catch {
                 _ = performRestore(reason: .hardwareChanged)
                 return
@@ -519,13 +572,14 @@ private final class FanControlController {
             if let reason = watchdogStopReason() { _ = performRestore(reason: reason) }
             return
         }
-        if controlIntact && level == coolingLevel {
+        guard let level = target.coolingLevel else { return }
+        if controlIntact && target == activeTarget {
             verificationFailures = 0
             return
         }
         do {
             try hardware.holdCooling(level: level)
-            coolingLevel = level
+            activeTarget = target
             if controlIntact {
                 verificationFailures = 0
             } else {
@@ -541,6 +595,21 @@ private final class FanControlController {
         }
         // SMC retries can take time. Recheck deadlines and thermal pressure.
         if let reason = watchdogStopReason() { _ = performRestore(reason: reason) }
+    }
+
+    private func restoreIfFanStopUnsafe() -> Bool {
+        let reason: FanControlStopReason
+        if ProcessInfo.processInfo.thermalState != .nominal {
+            reason = .thermalPressure
+        } else if temperatureFailures > 0 {
+            reason = .temperatureUnavailable
+        } else if hardware?.fanStopIsIntact() != true {
+            reason = .hardwareChanged
+        } else {
+            return false
+        }
+        _ = performRestore(reason: reason)
+        return true
     }
 
     private func watchdogStopReason() -> FanControlStopReason? {
@@ -602,22 +671,27 @@ private final class FanControlController {
     }
 
     private func currentSnapshot() -> FanControlSnapshot {
-        (try? hardware?.snapshot(isCooling: isCooling, endsAt: endsAt,
-                                 stopReason: lastStopReason,
-                                 coolingLevel: coolingLevel,
-                                 configuration: activeConfiguration))
+        var snapshot = (try? hardware?.snapshot(isCooling: isCooling, endsAt: endsAt,
+                                                stopReason: lastStopReason,
+                                                coolingLevel: coolingLevel,
+                                                configuration: activeConfiguration))
             ?? FanControlSnapshot(fans: [], isCooling: isCooling,
                                   endsAt: endsAt, stopReason: lastStopReason,
                                   coolingLevel: coolingLevel,
                                   configuration: activeConfiguration,
                                   temperatures: nil)
+        snapshot.isRequestingFanStop = activeTarget == .fansOff ? true : nil
+        return snapshot
     }
 
     private func scheduleExitIfIdle() {
         guard connectionCount == 0, !isCooling, !isRecovering else { return }
+        // At launch and wake, the first XPC connection may still be waiting
+        // for code-signature verification. Keep the short idle exit after use.
+        let delay: TimeInterval = idleGeneration == 0 ? 30 : 1
         idleGeneration += 1
         let generation = idleGeneration
-        queue.asyncAfter(deadline: .now() + 1) {
+        queue.asyncAfter(deadline: .now() + delay) {
             guard generation == self.idleGeneration,
                   self.connectionCount == 0, !self.isCooling, !self.isRecovering else { return }
             exit(EXIT_SUCCESS)

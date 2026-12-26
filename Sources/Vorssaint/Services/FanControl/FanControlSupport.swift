@@ -56,6 +56,7 @@ struct FanControlConfiguration: Codable, Equatable, Sendable {
     var curves: [FanControlCurve]
     var activationTemperature: Int? = nil
     var handoffDelta: Int? = nil
+    var stopFansWhenCool: Bool? = nil
 
     static let defaultCurve = FanControlCurve(
         sensor: .hottestSoC,
@@ -72,12 +73,14 @@ struct FanControlConfiguration: Codable, Equatable, Sendable {
 
     static func curve(_ curves: [FanControlCurve],
                       activationTemperature: Int? = nil,
-                      handoffDelta: Int? = nil) -> FanControlConfiguration {
+                      handoffDelta: Int? = nil,
+                      stopFansWhenCool: Bool = false) -> FanControlConfiguration {
         FanControlConfiguration(mode: .curve,
                                 manualLevel: FanControlPolicy.defaultCoolingLevel,
                                 curves: curves,
                                 activationTemperature: activationTemperature,
-                                handoffDelta: handoffDelta == FanControlPolicy.defaultHandoffDelta ? nil : handoffDelta)
+                                handoffDelta: handoffDelta == FanControlPolicy.defaultHandoffDelta ? nil : handoffDelta,
+                                stopFansWhenCool: stopFansWhenCool ? true : nil)
     }
 
     static func encodeCurves(_ curves: [FanControlCurve]) -> String? {
@@ -109,6 +112,7 @@ struct FanControlSnapshot: Codable, Equatable, Sendable {
     var configuration: FanControlConfiguration?
     var temperatures: [FanControlTemperatureReading]?
     var gpuPoweredDown: Bool?
+    var isRequestingFanStop: Bool?
 
     static let empty = FanControlSnapshot(fans: [], isCooling: false,
                                           endsAt: nil, stopReason: nil,
@@ -117,7 +121,8 @@ struct FanControlSnapshot: Codable, Equatable, Sendable {
                                           temperatures: nil)
 
     var isWaitingForCurveActivation: Bool {
-        isCooling && coolingLevel == nil && configuration?.activationTemperature != nil
+        isCooling && coolingLevel == nil && isRequestingFanStop != true
+            && configuration?.activationTemperature != nil
     }
 
     var availableTemperatureSources: Set<FanControlTemperatureSource> {
@@ -175,9 +180,15 @@ struct FanControlResponse: Codable, Equatable, Sendable {
 }
 
 enum FanControlPolicy {
-    enum Target {
+    enum Target: Equatable {
         case system
         case cooling(Int)
+        case fansOff
+
+        var coolingLevel: Int? {
+            guard case .cooling(let level) = self else { return nil }
+            return level
+        }
     }
 
     /// Retained only for the legacy XPC entry point used by older app builds.
@@ -198,6 +209,8 @@ enum FanControlPolicy {
     static let maximumCurveCount = FanControlTemperatureSource.allCases.count
     static let curveHysteresis = 2.0
     static let activationTemperatureRange = minimumCurveTemperature...maximumCurveTemperature
+    static let fanStopActivationRange = minimumCurveTemperature...90
+    static let fanTransitionTime: TimeInterval = 5
     static let defaultActivationTemperature = 60
     static let handoffDeltaRange = 1...10
     static let defaultHandoffDelta = 2
@@ -251,6 +264,10 @@ enum FanControlPolicy {
             guard configuration.mode == .curve, activationTemperatureRange.contains(temperature) else {
                 return false
             }
+        }
+        if configuration.stopFansWhenCool == true {
+            guard let temperature = configuration.activationTemperature,
+                  fanStopActivationRange.contains(temperature) else { return false }
         }
         if let delta = configuration.handoffDelta {
             guard configuration.activationTemperature != nil, handoffDeltaRange.contains(delta) else {
@@ -369,7 +386,8 @@ enum FanControlPolicy {
 
     static func curveTarget(configuration: FanControlConfiguration,
                             sample: FanControlTemperatureSample,
-                            hasManualControl: Bool,
+                            currentTarget: Target,
+                            thermalState: ProcessInfo.ThermalState,
                             previousLevel: Int?) -> Target? {
         guard let level = curveCoolingLevel(curves: configuration.curves,
                                             temperatures: sample.readings,
@@ -378,9 +396,18 @@ enum FanControlPolicy {
         if let activation = configuration.activationTemperature {
             guard let temperature = sample.readings.first(where: { $0.source == .hottestSoC })?.celsius,
                   validTemperature(temperature) else { return nil }
+            let stopsFans = configuration.stopFansWhenCool == true
+            if stopsFans {
+                let hasCPU = sample.readings.contains { $0.source == .hottestCPU && validTemperature($0.celsius) }
+                let hasGPU = sample.readings.contains { $0.source == .hottestGPU && validTemperature($0.celsius) }
+                guard hasCPU, hasGPU || sample.gpuPoweredDown else { return nil }
+            }
             let handoffDelta = configuration.handoffDelta ?? defaultHandoffDelta
-            let threshold = Double(activation) - (hasManualControl ? Double(handoffDelta) : 0)
-            if hasManualControl ? temperature <= threshold : temperature < threshold { return .system }
+            let followsCurve = currentTarget.coolingLevel != nil
+            let threshold = Double(activation) - (followsCurve ? Double(handoffDelta) : 0)
+            if followsCurve ? temperature <= threshold : temperature < threshold {
+                return stopsFans && thermalState == .nominal ? .fansOff : .system
+            }
         }
         return .cooling(level)
     }

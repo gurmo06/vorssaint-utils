@@ -1181,33 +1181,46 @@ enum FeatureCatalogTests {
                "stored curves reject duplicate sensors, unsafe slopes and malformed data")
         let resumedManual = FanControlConfiguration.manual(level: 100)
         let resumedCurves = FanControlConfiguration.curve([defaultCurve, cpuCurve])
-        let resumedThresholdCurve = FanControlConfiguration.curve([defaultCurve], activationTemperature: 65)
+        let oldHandoff = FanControlConfiguration.curve([defaultCurve], activationTemperature: 55)
+        let oldResume = #"{"releasedConfiguration":{"activationTemperature":55,"mode":"curve","manualLevel":100,"curves":\#(FanControlConfiguration.defaultCurvesStorage)}}"#
+        suite.expect(FanControlConfiguration.encodeResume(oldHandoff) == nil
+                && FanControlConfiguration.decodeResume(oldResume) == nil,
+               "a saved macOS handoff requires applying the curve again before taking control")
+        let resumedFanStop = FanControlConfiguration.curve([defaultCurve], activationTemperature: 90,
+                                                          stopFansWhenCool: true)
         suite.expect(FanControlConfiguration.decodeResume(
                     FanControlConfiguration.encodeResume(resumedManual) ?? "") == resumedManual
                 && FanControlConfiguration.decodeResume(
                     FanControlConfiguration.encodeResume(resumedCurves) ?? "") == resumedCurves
                 && FanControlConfiguration.decodeResume(
-                    FanControlConfiguration.encodeResume(resumedThresholdCurve) ?? "") == resumedThresholdCurve
+                    FanControlConfiguration.encodeResume(resumedFanStop) ?? "") == resumedFanStop
                 && FanControlConfiguration.decodeResume(
                     #"{"releasedConfiguration":{"curves":[],"manualLevel":100,"mode":"manual"}}"#) == resumedManual,
                "a resumed manual speed or curve comes back exactly as the user applied it")
-        let activationKey = DefaultsKey.fanControlActivationEnabled
         let temperatureKey = DefaultsKey.fanControlActivationTemperature
         let deltaKey = DefaultsKey.fanControlHandoffDelta
-        let fanSettings: [String: Any] = [activationKey: true, temperatureKey: 65, deltaKey: 5]
+        let fanStopKey = DefaultsKey.fanControlStopFansWhenCool
+        let fanSettings: [String: Any] = [temperatureKey: 90, deltaKey: 5, fanStopKey: true]
         let fanBackup = SettingsBackupSupport.payload(appVersion: "test", valueFor: { fanSettings[$0] })
         let restoredFanSettings = SettingsBackupSupport.sanitizedSettings(from: fanBackup)
-        suite.expect(Defaults.registeredDefaults[activationKey] as? Bool == false
+        suite.expect(Defaults.registeredDefaults[fanStopKey] as? Bool == false
+                && Defaults.registeredDefaults[temperatureKey] as? Int == 60
                 && Defaults.registeredDefaults[deltaKey] as? Int == 2
-                && restoredFanSettings?[activationKey] as? Bool == true
-                && restoredFanSettings?[temperatureKey] as? Int == 65
+                && restoredFanSettings?[temperatureKey] as? Int == 90
                 && restoredFanSettings?[deltaKey] as? Int == 5
-                && !SettingsBackupSupport.valueLooksRight(temperatureKey, 125)
+                && restoredFanSettings?[fanStopKey] as? Bool == true
+                && !SettingsBackupSupport.valueLooksRight(temperatureKey, 91)
                 && !SettingsBackupSupport.valueLooksRight(temperatureKey, true)
                 && !SettingsBackupSupport.valueLooksRight(deltaKey, 0)
                 && !SettingsBackupSupport.valueLooksRight(deltaKey, true)
-                && !SettingsBackupSupport.valueLooksRight(activationKey, 1),
-               "curve activation defaults off and its validated preferences round-trip through backups")
+                && !SettingsBackupSupport.valueLooksRight(fanStopKey, 1),
+               "fan stop defaults off and its validated preferences round-trip through backups")
+        var oldBackup = fanBackup
+        oldBackup[SettingsBackupSupport.settingsKey] = ["fanControlActivationEnabled": true, temperatureKey: 55, deltaKey: 4]
+        let imported = SettingsBackupSupport.sanitizedSettings(from: oldBackup)
+        suite.expect(imported?["fanControlActivationEnabled"] == nil && imported?[fanStopKey] == nil
+                && imported?[temperatureKey] as? Int == 55 && imported?[deltaKey] as? Int == 4,
+               "an old handoff backup keeps its temperature and delta without enabling fan stop")
         suite.expect(FanControlConfiguration.encodeResume(
                     FanControlConfiguration(mode: .system, manualLevel: 100, curves: [])) == nil
                 && FanControlConfiguration.encodeResume(.manual(level: 37)) == nil
@@ -1589,10 +1602,10 @@ enum FeatureCatalogTests {
                          "current fan speed format stays valid for \(language.rawValue)")
             expectFormat(strings.targetRPMFormat, ["d"],
                          "target fan speed format stays valid for \(language.rawValue)")
-            expectFormat(strings.curveActivationTemperaturesFormat, ["@", "@"],
-                         "curve activation and release temperatures stay valid for \(language.rawValue)")
-            expectFormat(strings.curveHandoffDeltaFormat, ["@"],
-                         "the handoff delta format stays valid for \(language.rawValue)")
+            expectFormat(strings.curveFanStopTemperaturesFormat, ["@", "@"],
+                         "fan-stop temperatures stay valid for \(language.rawValue)")
+            expectFormat(strings.curveFanStopDeltaFormat, ["@"],
+                         "the fan-stop delta format stays valid for \(language.rawValue)")
         }
         suite.expect(FanControlFeatureStrings.ru.rpmFormat == "%d об/мин"
                 && FanControlFeatureStrings.de.rpmFormat == "%d U/min"

@@ -852,7 +852,8 @@ def main():
           + "".join(declaration("Sources/FanControlHelper/main.swift", prefix)
                     .replace("private func", "func", 1) for prefix in [
                         "    private func updateActiveConfiguration(", "    private func finishFailedStart(",
-                        "    private func requestedTarget(", "    private func startManualCooling(",
+                        "    private func requestedTarget(", "    private func startManualControl(",
+                        "    private func stopFansIfNeeded(", "    private func restoreIfFanStopUnsafe(",
                         "    private func yieldToSystemIfNeeded(", "    private func performRestore(",
                         "    private func watchdogStopReason()",
                         "    private func watchdogTick()", "    private func stopWatchdogIfIdle()",

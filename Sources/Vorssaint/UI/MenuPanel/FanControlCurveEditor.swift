@@ -6,6 +6,7 @@ import SwiftUI
 struct FanControlCurveEditor: View {
     let strings: FanControlFeatureStrings
     @Binding var curves: [FanControlCurve]
+    @Binding var stopTemperature: Int?
     let snapshot: FanControlSnapshot
     let temperatureUnit: TemperatureUnit
     let disabled: Bool
@@ -58,6 +59,7 @@ struct FanControlCurveEditor: View {
 
                 if curves.count > 1 {
                     Button {
+                        if curveIndex == 0 { stopTemperature = nil }
                         curves.remove(at: curveIndex)
                     } label: {
                         Image(systemName: "minus.circle")
@@ -71,6 +73,8 @@ struct FanControlCurveEditor: View {
             }
 
             FanControlCurveGraph(points: curve.points,
+                                 stopTemperature: curveIndex == 0 ? $stopTemperature : nil,
+                                 zeroRPM: zeroRPM,
                                  accessibilityLabel: strings.curveGraph,
                                  disabled: disabled)
                 .frame(height: 92)
@@ -83,6 +87,12 @@ struct FanControlCurveEditor: View {
             }
             .font(.system(size: 9.5))
             .foregroundStyle(.secondary)
+
+            // Previously the stop threshold could be independent of every
+            // point. Keep that saved cutoff editable without rewriting the curve.
+            if curveIndex == 0, let stopTemperature, !stopAtFirstPoint {
+                savedStopRow(at: stopTemperature)
+            }
 
             ForEach(curve.wrappedValue.points.indices, id: \.self) { pointIndex in
                 pointRow(curveIndex: curveIndex, pointIndex: pointIndex)
@@ -105,6 +115,8 @@ struct FanControlCurveEditor: View {
 
     private func pointRow(curveIndex: Int, pointIndex: Int) -> some View {
         let point = curves[curveIndex].points[pointIndex]
+        let level = levelBinding(curveIndex: curveIndex, pointIndex: pointIndex)
+        let speed = level.wrappedValue == Self.stopStep ? zeroRPM : "\(point.coolingLevel)%"
         return HStack(spacing: 5) {
             Text(formattedTemperature(Double(point.temperature)))
                 .font(.system(size: 10).monospacedDigit())
@@ -120,21 +132,23 @@ struct FanControlCurveEditor: View {
 
             Spacer(minLength: 4)
 
-            Text("\(point.coolingLevel)%")
+            Text(speed)
                 .font(.system(size: 10).monospacedDigit())
-                .frame(width: 34, alignment: .trailing)
+                .frame(minWidth: 44, alignment: .trailing)
             Stepper(strings.fanSpeed,
-                    value: levelBinding(curveIndex: curveIndex,
-                                        pointIndex: pointIndex),
+                    value: level,
                     in: levelRange(curveIndex: curveIndex, pointIndex: pointIndex),
                     step: FanControlPolicy.coolingLevelStep)
                 .labelsHidden()
                 .controlSize(.mini)
-                .accessibilityValue("\(point.coolingLevel)%")
+                .accessibilityValue(speed)
+                .help(levelRange(curveIndex: curveIndex, pointIndex: pointIndex).contains(Self.stopStep)
+                      ? strings.curveStopFansWhenCool : strings.fanSpeed)
                 .disabled(disabled)
 
             Button {
                 var points = curves[curveIndex].points
+                if curveIndex == 0, pointIndex == 0, stopAtFirstPoint { stopTemperature = nil }
                 points.remove(at: pointIndex)
                 curves[curveIndex].points = points
             } label: {
@@ -151,6 +165,43 @@ struct FanControlCurveEditor: View {
         }
     }
 
+    // Only the editor steps below 0%. The helper receives the explicit stop
+    // request and a regular 0% anchor for interpolation once the fans restart.
+    static let stopStep = FanControlPolicy.minimumCoolingLevel - FanControlPolicy.coolingLevelStep
+
+    private var zeroRPM: String { String(format: strings.rpmFormat, 0) }
+
+    private var stopAtFirstPoint: Bool {
+        curves.first?.points.first?.isStopPoint(at: stopTemperature) == true
+    }
+
+    private func savedStopRow(at temperature: Int) -> some View {
+        HStack(spacing: 5) {
+            Text(formattedTemperature(Double(temperature)))
+                .frame(width: 42, alignment: .trailing)
+            Stepper(strings.temperature, value: Binding(
+                get: { stopTemperature ?? temperature },
+                set: { stopTemperature = $0 }
+            ), in: FanControlPolicy.fanStopActivationRange)
+                .labelsHidden()
+                .controlSize(.mini)
+            Spacer(minLength: 4)
+            Text(zeroRPM)
+            Stepper(strings.fanSpeed, onIncrement: { stopTemperature = nil }, onDecrement: nil)
+                .labelsHidden()
+                .controlSize(.mini)
+                .accessibilityValue(zeroRPM)
+            Button { stopTemperature = nil } label: {
+                Image(systemName: "xmark").font(.system(size: 8, weight: .bold))
+            }
+            .buttonStyle(.plain)
+            .frame(width: 16)
+            .accessibilityLabel(strings.removePoint)
+        }
+        .font(.system(size: 10).monospacedDigit())
+        .disabled(disabled)
+    }
+
     private func curveBinding(at index: Int) -> Binding<FanControlCurve> {
         Binding(
             get: { curves[index] },
@@ -158,17 +209,38 @@ struct FanControlCurveEditor: View {
         )
     }
 
-    private func temperatureBinding(curveIndex: Int, pointIndex: Int) -> Binding<Int> {
+    func temperatureBinding(curveIndex: Int, pointIndex: Int) -> Binding<Int> {
         Binding(
             get: { curves[curveIndex].points[pointIndex].temperature },
-            set: { curves[curveIndex].points[pointIndex].temperature = $0 }
+            set: { value in
+                let linked = curveIndex == 0 && pointIndex == 0 && stopAtFirstPoint
+                let range = temperatureRange(curveIndex: curveIndex, pointIndex: pointIndex)
+                let temperature = min(max(value, range.lowerBound), range.upperBound)
+                curves[curveIndex].points[pointIndex].temperature = temperature
+                if linked { stopTemperature = temperature }
+            }
         )
     }
 
-    private func levelBinding(curveIndex: Int, pointIndex: Int) -> Binding<Int> {
-        Binding(
-            get: { curves[curveIndex].points[pointIndex].coolingLevel },
-            set: { curves[curveIndex].points[pointIndex].coolingLevel = $0 }
+    func levelBinding(curveIndex: Int, pointIndex: Int) -> Binding<Int> {
+        let first = curveIndex == 0 && pointIndex == 0
+        return Binding(
+            get: {
+                if first && stopAtFirstPoint { return Self.stopStep }
+                return curves[curveIndex].points[pointIndex].coolingLevel
+            },
+            set: { selection in
+                if first && selection == Self.stopStep {
+                    let point = curves[0].points[0]
+                    guard point.coolingLevel == 0,
+                          FanControlPolicy.fanStopActivationRange.contains(point.temperature) else { return }
+                    stopTemperature = point.temperature
+                } else {
+                    guard FanControlPolicy.validCoolingLevel(selection) else { return }
+                    if first && stopAtFirstPoint { stopTemperature = nil }
+                    curves[curveIndex].points[pointIndex].coolingLevel = selection
+                }
+            }
         )
     }
 
@@ -177,17 +249,24 @@ struct FanControlCurveEditor: View {
         let lower = pointIndex == 0
             ? FanControlPolicy.minimumCurveTemperature
             : points[pointIndex - 1].temperature + 1
+        let maximum = curveIndex == 0 && pointIndex == 0 && stopAtFirstPoint
+            ? FanControlPolicy.fanStopActivationRange.upperBound : FanControlPolicy.maximumCurveTemperature
         let upper = pointIndex == points.count - 1
-            ? FanControlPolicy.maximumCurveTemperature
-            : points[pointIndex + 1].temperature - 1
+            ? maximum
+            : min(maximum, points[pointIndex + 1].temperature - 1)
         return lower...max(lower, upper)
     }
 
-    private func levelRange(curveIndex: Int, pointIndex: Int) -> ClosedRange<Int> {
+    func levelRange(curveIndex: Int, pointIndex: Int) -> ClosedRange<Int> {
         let points = curves[curveIndex].points
-        let lower = pointIndex == 0
-            ? FanControlPolicy.minimumCoolingLevel
-            : points[pointIndex - 1].coolingLevel
+        let lower: Int
+        if pointIndex > 0 {
+            lower = points[pointIndex - 1].coolingLevel
+        } else if curveIndex == 0 && FanControlPolicy.fanStopActivationRange.contains(points[0].temperature) {
+            lower = Self.stopStep
+        } else {
+            lower = FanControlPolicy.minimumCoolingLevel
+        }
         let upper = pointIndex == points.count - 1
             ? FanControlPolicy.maximumCoolingLevel
             : points[pointIndex + 1].coolingLevel
@@ -231,11 +310,25 @@ struct FanControlCurveEditor: View {
     }
 }
 
-private struct FanControlCurveGraph: View {
+private extension FanControlCurvePoint {
+    func isStopPoint(at threshold: Int?) -> Bool {
+        coolingLevel == 0 && temperature == threshold
+    }
+}
+
+struct FanControlCurveGraph: View {
     @Binding var points: [FanControlCurvePoint]
+    let stopTemperature: Binding<Int?>?
+    let zeroRPM: String
     let accessibilityLabel: String
     let disabled: Bool
     @State private var draggedPoint: Int?
+
+    private var stopSelected: Bool {
+        points.first?.isStopPoint(at: stopTemperature?.wrappedValue) == true
+    }
+
+    private var stopBand: CGFloat { stopTemperature == nil ? 0 : 15 }
 
     var body: some View {
         GeometryReader { geometry in
@@ -253,11 +346,18 @@ private struct FanControlCurveGraph: View {
                 ForEach(0..<5, id: \.self) { index in
                     let fraction = CGFloat(index) / 4
                     Path { path in
-                        path.move(to: CGPoint(x: 6, y: 6 + fraction * (geometry.size.height - 12)))
+                        path.move(to: CGPoint(x: 6, y: 6 + fraction * (geometry.size.height - 12 - stopBand)))
                         path.addLine(to: CGPoint(x: geometry.size.width - 6,
-                                                 y: 6 + fraction * (geometry.size.height - 12)))
+                                                 y: 6 + fraction * (geometry.size.height - 12 - stopBand)))
                     }
                     .stroke(Color.secondary.opacity(0.14), lineWidth: 0.5)
+                }
+
+                if stopTemperature != nil {
+                    Text(zeroRPM)
+                        .font(.system(size: 9).monospacedDigit())
+                        .foregroundStyle(stopSelected ? Color.orange : Color.secondary)
+                        .position(x: geometry.size.width - 24, y: geometry.size.height - 7)
                 }
 
                 curvePath.stroke(Color.cyan,
@@ -265,7 +365,7 @@ private struct FanControlCurveGraph: View {
 
                 ForEach(points.indices, id: \.self) { index in
                     Circle()
-                        .fill(Color.cyan)
+                        .fill(index == 0 && stopSelected ? Color.orange : Color.cyan)
                         .overlay(Circle().stroke(Color.white.opacity(0.9), lineWidth: 1))
                         .frame(width: draggedPoint == index ? 10 : 8,
                                height: draggedPoint == index ? 10 : 8)
@@ -303,10 +403,13 @@ private struct FanControlCurveGraph: View {
 
     private func position(for point: FanControlCurvePoint, in size: CGSize) -> CGPoint {
         let width = max(1, size.width - 12)
-        let height = max(1, size.height - 12)
+        let height = max(1, size.height - 12 - stopBand)
         let x = Double(point.temperature - FanControlPolicy.minimumCurveTemperature)
             / Double(FanControlPolicy.maximumCurveTemperature
                      - FanControlPolicy.minimumCurveTemperature)
+        if stopSelected && point == points.first {
+            return CGPoint(x: 6 + CGFloat(x) * width, y: size.height - 6)
+        }
         let y = 1 - Double(point.coolingLevel) / Double(FanControlPolicy.maximumCoolingLevel)
         return CGPoint(x: 6 + CGFloat(x) * width, y: 6 + CGFloat(y) * height)
     }
@@ -333,9 +436,9 @@ private struct FanControlCurveGraph: View {
             + Int((fraction * CGFloat(temperatureRange)).rounded())
     }
 
-    private func movePoint(at index: Int, to location: CGPoint, in size: CGSize) {
+    func movePoint(at index: Int, to location: CGPoint, in size: CGSize) {
         guard points.indices.contains(index) else { return }
-        let height = max(1, size.height - 12)
+        let height = max(1, size.height - 12 - stopBand)
         let y = min(1, max(0, (location.y - 6) / height))
         var temperature = temperature(at: location.x, in: size)
         var level = Int(((1 - y) * CGFloat(FanControlPolicy.maximumCoolingLevel)
@@ -354,6 +457,17 @@ private struct FanControlCurveGraph: View {
                           max(FanControlPolicy.minimumCurveTemperature, temperature))
         level = min(FanControlPolicy.maximumCoolingLevel,
                     max(FanControlPolicy.minimumCoolingLevel, level))
+        if index == 0, let stopTemperature {
+            // Enter the stop band deliberately. A normal drag to the 0% line
+            // still requests the fan's minimum spinning speed.
+            if location.y >= size.height - 6 - stopBand / 2,
+               temperature <= FanControlPolicy.fanStopActivationRange.upperBound || stopSelected {
+                temperature = min(temperature, FanControlPolicy.fanStopActivationRange.upperBound)
+                stopTemperature.wrappedValue = temperature
+            } else if stopSelected {
+                stopTemperature.wrappedValue = nil
+            }
+        }
         points[index] = FanControlCurvePoint(temperature: temperature, coolingLevel: level)
     }
 }

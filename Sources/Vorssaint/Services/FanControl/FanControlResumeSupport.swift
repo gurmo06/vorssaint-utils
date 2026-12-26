@@ -11,11 +11,17 @@ extension FanControlConfiguration {
         let releasedConfiguration: FanControlConfiguration
     }
 
+    private var canResume: Bool {
+        // A saved macOS handoff has no matching editor option. Require a new
+        // Apply before changing who controls the fans below its threshold.
+        mode != .system && (activationTemperature == nil || stopFansWhenCool == true)
+            && FanControlPolicy.validConfiguration(self)
+    }
+
     /// The control kept for a restart or wake. Only a valid manual speed or
     /// curve qualifies: System control has nothing to bring back.
     static func encodeResume(_ configuration: FanControlConfiguration) -> String? {
-        guard configuration.mode != .system,
-              FanControlPolicy.validConfiguration(configuration) else { return nil }
+        guard configuration.canResume else { return nil }
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys]
         guard let data = try? encoder.encode(ConfirmedRelease(releasedConfiguration: configuration)) else { return nil }
@@ -25,8 +31,7 @@ extension FanControlConfiguration {
     static func decodeResume(_ value: String) -> FanControlConfiguration? {
         guard let data = value.data(using: .utf8),
               let configuration = try? JSONDecoder().decode(ConfirmedRelease.self, from: data).releasedConfiguration,
-              configuration.mode != .system,
-              FanControlPolicy.validConfiguration(configuration) else { return nil }
+              configuration.canResume else { return nil }
         return configuration
     }
 }

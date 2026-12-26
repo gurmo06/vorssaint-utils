@@ -629,7 +629,7 @@ enum SettingsBackupSupport {
             return value is String
         case DefaultsKey.fanControlActivationTemperature:
             guard isInteger(value), let temperature = value as? Int else { return false }
-            return FanControlPolicy.activationTemperatureRange.contains(temperature)
+            return FanControlPolicy.fanStopActivationRange.contains(temperature)
         case DefaultsKey.fanControlHandoffDelta:
             guard isInteger(value), let delta = value as? Int else { return false }
             return FanControlPolicy.handoffDeltaRange.contains(delta)

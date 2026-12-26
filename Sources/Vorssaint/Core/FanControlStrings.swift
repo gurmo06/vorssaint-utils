@@ -52,9 +52,9 @@ struct FanControlFeatureStrings {
     let gpuIdle: String
     let helperUnavailable: String
     let resumeAfterRestart: String
-    let curveSystemControlWhenCool: String
-    let curveActivationTemperaturesFormat: String
-    let curveHandoffDeltaFormat: String
+    let curveStopFansWhenCool: String
+    let curveFanStopTemperaturesFormat: String
+    let curveFanStopDeltaFormat: String
     let curveWaitingForActivation: String
 }
 
@@ -133,9 +133,9 @@ extension FanControlFeatureStrings {
         gpuIdle: "GPU idle",
         helperUnavailable: "The protected fan controller is unavailable. Allow Vorssaint in Login Items, then try again.",
         resumeAfterRestart: "Resume after restart or sleep",
-        curveSystemControlWhenCool: "Let macOS control fans when cool",
-        curveActivationTemperaturesFormat: "Curve starts when the hottest SoC reading reaches %1$@. macOS takes over at %2$@.",
-        curveHandoffDeltaFormat: "Return to macOS after cooling by %@",
+        curveStopFansWhenCool: "Stop fans when cool",
+        curveFanStopTemperaturesFormat: "The curve starts at %1$@. The fans stop once the hottest SoC reading drops to %2$@.",
+        curveFanStopDeltaFormat: "Stop fans after the temperature drops by %@",
         curveWaitingForActivation: "Curve waiting · macOS controls fans"
     )
 
@@ -187,7 +187,11 @@ extension FanControlFeatureStrings {
         hottestGPU: "Warmste GPU",
         gpuIdle: "GPU inactief",
         helperUnavailable: "De beveiligde ventilatorregelaar is niet beschikbaar. Sta Vorssaint toe bij ‘Inlogonderdelen en extensies’ en probeer het opnieuw.",
-        resumeAfterRestart: "Hervat na herstart of sluimerstand"
+        resumeAfterRestart: "Hervat na herstart of sluimerstand",
+        curveStopFansWhenCool: "Stop ventilatoren bij lage temperatuur",
+        curveFanStopTemperaturesFormat: "De curve begint bij %1$@. De ventilatoren stoppen zodra de hoogste SoC-temperatuur daalt tot %2$@.",
+        curveFanStopDeltaFormat: "Stop ventilatoren na een temperatuurdaling van %@",
+        curveWaitingForActivation: "Curve wacht · macOS regelt de ventilatoren"
     )
 
     static let ptBR = FanControlFeatureStrings(
@@ -239,9 +243,9 @@ extension FanControlFeatureStrings {
         gpuIdle: "GPU em repouso",
         helperUnavailable: "O controlador protegido das ventoinhas não está disponível. Permita o Vorssaint nos Itens de Início e tente novamente.",
         resumeAfterRestart: "Retomar depois de reiniciar ou repousar",
-        curveSystemControlWhenCool: "Deixar o macOS controlar as ventoinhas quando o chip estiver frio",
-        curveActivationTemperaturesFormat: "A curva começa quando a maior temperatura do SoC chega a %1$@. O macOS assume em %2$@.",
-        curveHandoffDeltaFormat: "Passar o controle ao macOS após uma queda de %@",
+        curveStopFansWhenCool: "Parar ventoinhas quando estiver frio",
+        curveFanStopTemperaturesFormat: "A curva começa a %1$@. As ventoinhas param quando a temperatura mais alta do SoC cai para %2$@.",
+        curveFanStopDeltaFormat: "Parar ventoinhas após uma queda de %@",
         curveWaitingForActivation: "Curva em espera · Controle pelo macOS"
     )
 
@@ -294,9 +298,9 @@ extension FanControlFeatureStrings {
         gpuIdle: "GPU boşta",
         helperUnavailable: "Korumalı fan denetleyicisi kullanılamıyor. Giriş Öğeleri’nde Vorssaint’e izin verip yeniden deneyin.",
         resumeAfterRestart: "Yeniden başlatma veya uykudan sonra sürdür",
-        curveSystemControlWhenCool: "Çip serinken fanları macOS yönetsin",
-        curveActivationTemperaturesFormat: "En yüksek SoC sıcaklığı %1$@ değerine ulaşınca eğri devreye girer. %2$@ değerinde macOS devralır.",
-        curveHandoffDeltaFormat: "Sıcaklık %@ düştüğünde denetimi macOS’a bırak",
+        curveStopFansWhenCool: "Düşük sıcaklıkta fanları durdur",
+        curveFanStopTemperaturesFormat: "Eğri %1$@ değerinde başlar. En yüksek SoC sıcaklığı %2$@ değerine düştüğünde fanlar durur.",
+        curveFanStopDeltaFormat: "Sıcaklık %@ düştüğünde fanları durdur",
         curveWaitingForActivation: "Eğri beklemede · Fanları macOS yönetiyor"
     )
 
@@ -349,9 +353,9 @@ extension FanControlFeatureStrings {
         gpuIdle: "GPU в режиме ожидания",
         helperUnavailable: "Защищённый контроллер вентиляторов недоступен. Разрешите Vorssaint в Объектах входа и повторите попытку.",
         resumeAfterRestart: "Возобновлять после перезагрузки или сна",
-        curveSystemControlWhenCool: "Передавать управление вентиляторами macOS при низкой температуре",
-        curveActivationTemperaturesFormat: "Кривая включается, когда максимальная температура SoC достигает %1$@. При %2$@ управление переходит к macOS.",
-        curveHandoffDeltaFormat: "Передать управление macOS при снижении температуры на %@",
+        curveStopFansWhenCool: "Останавливать вентиляторы при низкой температуре",
+        curveFanStopTemperaturesFormat: "Кривая включается при %1$@. Вентиляторы останавливаются, когда максимальная температура SoC снижается до %2$@.",
+        curveFanStopDeltaFormat: "Остановить вентиляторы при снижении температуры на %@",
         curveWaitingForActivation: "Кривая в ожидании · Вентиляторами управляет macOS"
     )
 
@@ -404,9 +408,9 @@ extension FanControlFeatureStrings {
         gpuIdle: "GPU en reposo",
         helperUnavailable: "El controlador protegido de los ventiladores no está disponible. Permite Vorssaint en Ítems de inicio e inténtalo de nuevo.",
         resumeAfterRestart: "Reanudar tras reiniciar o salir del reposo",
-        curveSystemControlWhenCool: "Dejar que macOS controle los ventiladores a baja temperatura",
-        curveActivationTemperaturesFormat: "La curva se activa cuando la temperatura más alta del SoC alcanza %1$@. macOS toma el control a %2$@.",
-        curveHandoffDeltaFormat: "Ceder el control a macOS al enfriarse %@",
+        curveStopFansWhenCool: "Detener los ventiladores a baja temperatura",
+        curveFanStopTemperaturesFormat: "La curva se activa a %1$@. Los ventiladores se detienen cuando la temperatura más alta del SoC baja a %2$@.",
+        curveFanStopDeltaFormat: "Detener los ventiladores tras una bajada de %@",
         curveWaitingForActivation: "Curva en espera · Control de macOS"
     )
 
@@ -458,7 +462,11 @@ extension FanControlFeatureStrings {
         hottestGPU: "GPU més calenta",
         gpuIdle: "GPU en repòs",
         helperUnavailable: "El controlador protegit dels ventiladors no està disponible. Permet el Vorssaint a “Ítems d’inici de sessió” i torna-ho a provar.",
-        resumeAfterRestart: "Reprèn després de reiniciar o de sortir del repòs"
+        resumeAfterRestart: "Reprèn després de reiniciar o de sortir del repòs",
+        curveStopFansWhenCool: "Atura els ventiladors a baixa temperatura",
+        curveFanStopTemperaturesFormat: "La corba s’activa a %1$@. Els ventiladors s’aturen quan la temperatura més alta del SoC baixa a %2$@.",
+        curveFanStopDeltaFormat: "Atura els ventiladors després d’una baixada de %@",
+        curveWaitingForActivation: "Corba en espera · El macOS controla els ventiladors"
     )
 
     static let sk = FanControlFeatureStrings(
@@ -510,9 +518,9 @@ extension FanControlFeatureStrings {
         gpuIdle: "GPU v pokoji",
         helperUnavailable: "Chránený ovládač ventilátorov nie je dostupný. Povoľte Vorssaint v časti Položky a rozšírenia spúšťané pri prihlásení a skúste to znova.",
         resumeAfterRestart: "Pokračovať po reštarte alebo spánku",
-        curveSystemControlWhenCool: "Pri nízkej teplote prenechať ventilátory systému macOS",
-        curveActivationTemperaturesFormat: "Krivka sa aktivuje, keď najvyššia teplota SoC dosiahne %1$@. Pri %2$@ prevezme riadenie macOS.",
-        curveHandoffDeltaFormat: "Odovzdať riadenie macOS po poklese o %@",
+        curveStopFansWhenCool: "Zastaviť ventilátory pri nízkej teplote",
+        curveFanStopTemperaturesFormat: "Krivka sa aktivuje pri %1$@. Ventilátory sa zastavia, keď najvyššia teplota SoC klesne na %2$@.",
+        curveFanStopDeltaFormat: "Zastaviť ventilátory po poklese teploty o %@",
         curveWaitingForActivation: "Krivka čaká · Ventilátory riadi macOS"
     )
 
@@ -564,7 +572,11 @@ extension FanControlFeatureStrings {
         hottestGPU: "Nejteplejší GPU",
         gpuIdle: "GPU v klidu",
         helperUnavailable: "Chráněný ovladač ventilátorů není dostupný. Povolte Vorssaint v části Položky otevírané při přihlášení a rozšíření a zkuste to znovu.",
-        resumeAfterRestart: "Pokračovat po restartu nebo spánku"
+        resumeAfterRestart: "Pokračovat po restartu nebo spánku",
+        curveStopFansWhenCool: "Zastavit ventilátory při nízké teplotě",
+        curveFanStopTemperaturesFormat: "Křivka se aktivuje při %1$@. Ventilátory se zastaví, když nejvyšší teplota SoC klesne na %2$@.",
+        curveFanStopDeltaFormat: "Zastavit ventilátory po poklesu teploty o %@",
+        curveWaitingForActivation: "Křivka čeká · Ventilátory ovládá macOS"
     )
 
     static let de = FanControlFeatureStrings(
@@ -616,9 +628,9 @@ extension FanControlFeatureStrings {
         gpuIdle: "GPU im Leerlauf",
         helperUnavailable: "Die geschützte Lüftersteuerung ist nicht verfügbar. Erlaube Vorssaint unter Anmeldeobjekte und versuche es erneut.",
         resumeAfterRestart: "Nach Neustart oder Ruhezustand fortsetzen",
-        curveSystemControlWhenCool: "Bei niedriger Temperatur macOS die Lüfter steuern lassen",
-        curveActivationTemperaturesFormat: "Die Kurve greift, sobald die höchste SoC-Temperatur %1$@ erreicht. Bei %2$@ übernimmt macOS.",
-        curveHandoffDeltaFormat: "Bei einer Abkühlung um %@ an macOS übergeben",
+        curveStopFansWhenCool: "Lüfter bei niedriger Temperatur anhalten",
+        curveFanStopTemperaturesFormat: "Die Kurve startet bei %1$@. Die Lüfter halten an, sobald die höchste SoC-Temperatur auf %2$@ sinkt.",
+        curveFanStopDeltaFormat: "Lüfter nach einem Temperaturabfall um %@ anhalten",
         curveWaitingForActivation: "Lüfterkurve wartet · macOS steuert"
     )
 
@@ -671,9 +683,9 @@ extension FanControlFeatureStrings {
         gpuIdle: "GPU au repos",
         helperUnavailable: "Le contrôleur protégé des ventilateurs est indisponible. Autorisez Vorssaint dans Ouverture, puis réessayez.",
         resumeAfterRestart: "Reprendre après un redémarrage ou la veille",
-        curveSystemControlWhenCool: "Laisser macOS gérer les ventilateurs à basse température",
-        curveActivationTemperaturesFormat: "La courbe s’active quand la température maximale du SoC atteint %1$@. macOS reprend la main à %2$@.",
-        curveHandoffDeltaFormat: "Rendre la main à macOS après une baisse de %@",
+        curveStopFansWhenCool: "Arrêter les ventilateurs à basse température",
+        curveFanStopTemperaturesFormat: "La courbe s’active à %1$@. Les ventilateurs s’arrêtent quand la température maximale du SoC redescend à %2$@.",
+        curveFanStopDeltaFormat: "Arrêter les ventilateurs après une baisse de %@",
         curveWaitingForActivation: "Courbe en attente · Contrôle par macOS"
     )
 
@@ -726,9 +738,9 @@ extension FanControlFeatureStrings {
         gpuIdle: "GPU a riposo",
         helperUnavailable: "Il controller protetto delle ventole non è disponibile. Consenti Vorssaint negli elementi di login e riprova.",
         resumeAfterRestart: "Riprendi dopo il riavvio o lo stop",
-        curveSystemControlWhenCool: "Lascia che macOS controlli le ventole a basse temperature",
-        curveActivationTemperaturesFormat: "La curva si attiva quando la temperatura massima del SoC raggiunge %1$@. A %2$@ il controllo passa a macOS.",
-        curveHandoffDeltaFormat: "Passa il controllo a macOS dopo un calo di %@",
+        curveStopFansWhenCool: "Arresta le ventole a bassa temperatura",
+        curveFanStopTemperaturesFormat: "La curva si attiva a %1$@. Le ventole si fermano quando la temperatura più alta del SoC scende a %2$@.",
+        curveFanStopDeltaFormat: "Arresta le ventole dopo un calo di %@",
         curveWaitingForActivation: "Curva in attesa · Controllo di macOS"
     )
 
@@ -781,9 +793,9 @@ extension FanControlFeatureStrings {
         gpuIdle: "GPU はアイドル状態",
         helperUnavailable: "保護されたファンコントローラを利用できません。ログイン項目でVorssaintを許可してから、もう一度お試しください。",
         resumeAfterRestart: "再起動やスリープのあとに再開",
-        curveSystemControlWhenCool: "低温時は macOS にファンの制御を任せる",
-        curveActivationTemperaturesFormat: "SoC の最高温度が %1$@ に達するとカーブが有効になります。%2$@ まで下がると macOS が制御します。",
-        curveHandoffDeltaFormat: "温度が %@ 下がると macOS に切り替え",
+        curveStopFansWhenCool: "低温時にファンを停止",
+        curveFanStopTemperaturesFormat: "%1$@でカーブが有効になります。SoCの最高温度が%2$@まで下がるとファンが停止します。",
+        curveFanStopDeltaFormat: "温度が%@下がったらファンを停止",
         curveWaitingForActivation: "カーブは待機中 · macOS がファンを制御"
     )
 
@@ -836,9 +848,9 @@ extension FanControlFeatureStrings {
         gpuIdle: "GPU 유휴 상태",
         helperUnavailable: "보호된 팬 컨트롤러를 사용할 수 없습니다. 로그인 항목에서 Vorssaint를 허용한 다음 다시 시도하세요.",
         resumeAfterRestart: "재시작 또는 잠자기 후 다시 적용",
-        curveSystemControlWhenCool: "온도가 낮을 때 macOS가 팬 제어",
-        curveActivationTemperaturesFormat: "SoC 최고 온도가 %1$@에 도달하면 곡선이 활성화됩니다. %2$@까지 내려가면 macOS가 팬을 제어합니다.",
-        curveHandoffDeltaFormat: "온도가 %@ 내려가면 macOS로 제어 전환",
+        curveStopFansWhenCool: "온도가 낮을 때 팬 정지",
+        curveFanStopTemperaturesFormat: "%1$@에서 곡선이 활성화됩니다. SoC 최고 온도가 %2$@까지 내려가면 팬이 정지합니다.",
+        curveFanStopDeltaFormat: "온도가 %@ 내려가면 팬 정지",
         curveWaitingForActivation: "곡선 대기 중 · macOS가 팬 제어"
     )
 
@@ -891,9 +903,9 @@ extension FanControlFeatureStrings {
         gpuIdle: "GPU 空闲",
         helperUnavailable: "受保护的风扇控制器不可用。请在登录项中允许 Vorssaint，然后重试。",
         resumeAfterRestart: "重新启动或睡眠后恢复",
-        curveSystemControlWhenCool: "低温时由 macOS 控制风扇",
-        curveActivationTemperaturesFormat: "SoC 最高温度达到 %1$@ 时启用曲线，降至 %2$@ 时由 macOS 接管。",
-        curveHandoffDeltaFormat: "温度下降 %@ 后交由 macOS 控制",
+        curveStopFansWhenCool: "低温时停止风扇",
+        curveFanStopTemperaturesFormat: "温度达到 %1$@ 时启用曲线。SoC 最高温度降至 %2$@ 时停止风扇。",
+        curveFanStopDeltaFormat: "温度下降 %@ 后停止风扇",
         curveWaitingForActivation: "曲线待命 · macOS 控制风扇"
     )
 
@@ -946,9 +958,9 @@ extension FanControlFeatureStrings {
         gpuIdle: "GPU 閒置",
         helperUnavailable: "受保護的風扇控制器無法使用。請在登入項目中允許 Vorssaint，然後再試一次。",
         resumeAfterRestart: "重新開機或睡眠後恢復",
-        curveSystemControlWhenCool: "低溫時由 macOS 控制風扇",
-        curveActivationTemperaturesFormat: "SoC 最高溫度達到 %1$@ 時啟用曲線，降至 %2$@ 時由 macOS 接手。",
-        curveHandoffDeltaFormat: "溫度下降 %@ 後交由 macOS 控制",
+        curveStopFansWhenCool: "低溫時停止風扇",
+        curveFanStopTemperaturesFormat: "溫度達到 %1$@ 時啟用曲線。SoC 最高溫度降至 %2$@ 時停止風扇。",
+        curveFanStopDeltaFormat: "溫度下降 %@ 後停止風扇",
         curveWaitingForActivation: "曲線待命 · macOS 控制風扇"
     )
 
@@ -1001,9 +1013,9 @@ extension FanControlFeatureStrings {
         gpuIdle: "GPU 閒置",
         helperUnavailable: "受保護的風扇控制器無法使用。請在登入項目允許 Vorssaint，然後再試一次。",
         resumeAfterRestart: "重新啟動或睡眠後恢復",
-        curveSystemControlWhenCool: "低溫時由 macOS 控制風扇",
-        curveActivationTemperaturesFormat: "SoC 最高溫度達到 %1$@ 時啟用曲線，降至 %2$@ 時由 macOS 接管。",
-        curveHandoffDeltaFormat: "溫度下降 %@ 後交由 macOS 控制",
+        curveStopFansWhenCool: "低溫時停止風扇",
+        curveFanStopTemperaturesFormat: "溫度達到 %1$@ 時啟用曲線。SoC 最高溫度降至 %2$@ 時停止風扇。",
+        curveFanStopDeltaFormat: "溫度下降 %@ 後停止風扇",
         curveWaitingForActivation: "曲線待命 · macOS 控制風扇"
     )
     static let uk = FanControlFeatureStrings(
@@ -1055,9 +1067,9 @@ extension FanControlFeatureStrings {
         gpuIdle: "GPU у стані спокою",
         helperUnavailable: "Захищений контролер вентиляторів недоступний. Дозвольте Vorssaint у розділі «Автозапуск» і спробуйте знову.",
         resumeAfterRestart: "Відновлювати після перезавантаження або сну",
-        curveSystemControlWhenCool: "Дозволити macOS керувати вентиляторами за низької температури",
-        curveActivationTemperaturesFormat: "Крива вмикається, коли найвища температура SoC досягає %1$@. За %2$@ керування перебирає macOS.",
-        curveHandoffDeltaFormat: "Передати керування macOS після зниження температури на %@",
+        curveStopFansWhenCool: "Зупиняти вентилятори за низької температури",
+        curveFanStopTemperaturesFormat: "Крива вмикається за %1$@. Вентилятори зупиняються, коли найвища температура SoC знижується до %2$@.",
+        curveFanStopDeltaFormat: "Зупинити вентилятори після зниження температури на %@",
         curveWaitingForActivation: "Крива очікує · Вентиляторами керує macOS"
     )
 }

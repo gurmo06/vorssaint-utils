@@ -24,6 +24,9 @@ enum FanControlRecoveryContract {
         var checks = 0
         var isManual = true
         var controlIntact = true
+        var fanStopIntact = true
+        var fanRestartIntact = true
+        var fanStops = 0
         var failNextRPMRead = false
         var snapshotError: FanControlHardwareError?
         var temperatures = [FanControlTemperatureReading(source: .hottestSoC, celsius: 60)]
@@ -62,6 +65,16 @@ enum FanControlRecoveryContract {
             checks += 1
             return controlIntact
         }
+
+        func requestFanStop(fromAutomatic: Bool) throws {
+            if fromAutomatic { try validateAutomaticControl() }
+            isManual = true
+            fanStops += 1
+            if let writeError { throw writeError }
+        }
+
+        func fanStopIsIntact() -> Bool { fanStopIntact }
+        func fanRestartIsIntact() -> Bool { fanRestartIntact }
 
         func readTemperatures() -> FanControlTemperatureSample {
             FanControlTemperatureSample(readings: temperatures, gpuPoweredDown: gpuPoweredDown)
@@ -151,7 +164,11 @@ enum FanControlRecoveryContract {
         var verificationFailures = 0
         var temperatureFailures = 0
         var lastStopReason: FanControlStopReason?
-        var coolingLevel: Int? = 0
+        var activeTarget: FanControlPolicy.Target = .cooling(0)
+        var coolingLevel: Int? {
+            get { activeTarget.coolingLevel }
+            set { activeTarget = newValue.map(FanControlPolicy.Target.cooling) ?? .system }
+        }
         var activeConfiguration: FanControlConfiguration? = .curve([.init(
             sensor: .hottestSoC,
             points: [.init(temperature: 40, coolingLevel: 0),
@@ -358,6 +375,9 @@ enum FanControlRecoveryContract {
         struct FixedDeltaRequest: Decodable {
             let thresholdCurve: LegacyConfiguration
         }
+        struct CustomDeltaRequest: Decodable {
+            let curveWithCustomHandoff: LegacyConfiguration
+        }
 
         let curves = [FanControlConfiguration.defaultCurve]
         let ordinary = FanControlConfiguration.curve(curves)
@@ -390,6 +410,128 @@ enum FanControlRecoveryContract {
                              .curve(curves, activationTemperature: 65, handoffDelta: 11)]
         suite.expect(invalidDeltas.allSatisfy { FanControlIPC.encode($0).flatMap(FanControlIPC.decodeConfiguration) == nil },
                      "the helper rejects out-of-range deltas and deltas without an activation temperature")
+        let fanStop = FanControlConfiguration.curve(curves, activationTemperature: 90, handoffDelta: 4,
+                                                    stopFansWhenCool: true)
+        let fanStopRequest = FanControlIPC.encode(fanStop) ?? Data()
+        suite.expect((try? decoder.decode(FixedDeltaRequest.self, from: fanStopRequest)) == nil
+                        && (try? decoder.decode(CustomDeltaRequest.self, from: fanStopRequest)) == nil
+                        && (try? decoder.decode(LegacyConfiguration.self, from: fanStopRequest)) == nil
+                        && FanControlIPC.decodeConfiguration(fanStopRequest) == fanStop,
+                     "older helpers reject an explicit fan stop and the new helper preserves its threshold and delta")
+        let invalidStops = [FanControlConfiguration.curve(curves, stopFansWhenCool: true),
+                            .curve(curves, activationTemperature: 91, stopFansWhenCool: true)]
+        suite.expect(invalidStops.allSatisfy { FanControlIPC.encode($0).flatMap(FanControlIPC.decodeConfiguration) == nil },
+                     "a fan stop needs a threshold within the helper's permitted range")
+    }
+
+    private static func checkFanStop(_ suite: TestSuite) {
+        let configuration = FanControlConfiguration.curve([FanControlConfiguration.defaultCurve],
+                                                          activationTemperature: 60, handoffDelta: 4,
+                                                          stopFansWhenCool: true)
+        let session = UUID()
+
+        func setTemperature(_ value: Double, on controller: Controller) {
+            controller.hardware?.temperatures = [
+                .init(source: .hottestSoC, celsius: value),
+                .init(source: .hottestCPU, celsius: value),
+                .init(source: .hottestGPU, celsius: 45),
+            ]
+        }
+
+        func start(at temperature: Double,
+                   hardware: FanControlHardware = FanControlHardware()) -> (Controller, FanControlResponse) {
+            let controller = Controller()
+            controller.isCooling = false
+            controller.activeTarget = .system
+            controller.ownership.marker = false
+            controller.ownership.isHeld = false
+            controller.hardware = hardware
+            hardware.isManual = false
+            setTemperature(temperature, on: controller)
+            let response = controller.applyConfiguration(session: session, configuration: configuration, duration: nil)
+            return (controller, response)
+        }
+
+        let maximum = FanControlConfiguration.curve(configuration.curves, activationTemperature: 90,
+                                                   stopFansWhenCool: true)
+        let (limit, _) = start(at: 89)
+        let applied = limit.applyConfiguration(session: session, configuration: maximum, duration: nil)
+        suite.expect(applied.succeeded && limit.activeTarget == .fansOff,
+                     "a 90°C threshold allows a stop below the upper boundary at nominal thermal pressure")
+        setTemperature(90, on: limit)
+        limit.watchdogTick()
+        suite.expect(limit.activeTarget == .cooling(100),
+                     "the default curve requests full cooling at the 90°C activation boundary")
+        setTemperature(89, on: limit)
+        limit.watchdogTick()
+        suite.expect(limit.activeTarget == .cooling(100), "the curve keeps cooling inside the default two-degree band")
+        setTemperature(88, on: limit)
+        limit.watchdogTick()
+        suite.expect(limit.activeTarget == .fansOff, "the 90°C setting requests a stop at 88°C on cooldown")
+
+        let (controller, cool) = start(at: 55)
+        suite.expect(cool.succeeded && cool.snapshot.isRequestingFanStop == true
+                        && !cool.snapshot.isWaitingForCurveActivation && cool.snapshot.configuration == configuration
+                        && controller.ownership.marker && controller.hardware?.fanStops == 1,
+                     "applying a cool fan-stop curve owns the fans and reports a zero RPM target")
+        setTemperature(60, on: controller)
+        controller.watchdogTick()
+        suite.expect(controller.coolingLevel == 50 && controller.currentSnapshot().isRequestingFanStop == nil,
+                     "the curve resumes normal cooling at the upper threshold")
+        setTemperature(57, on: controller)
+        controller.watchdogTick()
+        suite.expect(controller.hardware?.fanStops == 1 && controller.activeTarget != .fansOff,
+                     "cooling continues inside the hysteresis band")
+        setTemperature(56, on: controller)
+        controller.watchdogTick()
+        setTemperature(59, on: controller)
+        controller.watchdogTick()
+        suite.expect(controller.activeTarget == .fansOff && controller.hardware?.fanStops == 2,
+                     "the fans stop at the lower threshold and hold without repeatedly sending zero")
+        controller.hardware?.temperatures.removeAll { $0.source == .hottestGPU }
+        controller.watchdogTick()
+        suite.expect(!controller.isCooling && controller.lastStopReason == .temperatureUnavailable
+                        && controller.hardware?.restores == 1,
+                     "loss of GPU data restores automatic control immediately even if SoC and CPU readings remain")
+
+        let (reclaimed, _) = start(at: 55)
+        reclaimed.hardware?.fanStopIntact = false
+        reclaimed.watchdogTick()
+        suite.expect(!reclaimed.isCooling && reclaimed.lastStopReason == .hardwareChanged
+                        && reclaimed.hardware?.fanStops == 1 && reclaimed.hardware?.restores == 1,
+                     "an unverified stop releases the fans without repeating the zero RPM request")
+
+        let refusedHardware = FanControlHardware()
+        refusedHardware.writeError = .unsafeControlState
+        let (refused, refusal) = start(at: 55, hardware: refusedHardware)
+        suite.expect(refusal.error == .controlFailed && refusal.retryableApply == false
+                        && refusedHardware.restores == 1 && !refusedHardware.isManual
+                        && refused.hardware == nil && !refused.ownership.marker,
+                     "a refused stop rolls back a partial write and is not retried automatically on wake")
+
+        let (unresponsive, _) = start(at: 55)
+        setTemperature(60, on: unresponsive)
+        unresponsive.watchdogTick()
+        unresponsive.hardware?.fanRestartIntact = false
+        unresponsive.watchdogTick()
+        suite.expect(!unresponsive.isCooling && unresponsive.lastStopReason == .hardwareChanged
+                        && unresponsive.hardware?.restores == 1,
+                     "a failed restart after leaving zero RPM restores automatic control")
+
+        let (warming, _) = start(at: 55)
+        ProcessInfo.processInfo.thermalState = .fair
+        warming.watchdogTick()
+        let (alreadyWarm, warm) = start(at: 55)
+        ProcessInfo.processInfo.thermalState = .nominal
+        suite.expect(!warming.isCooling && warming.lastStopReason == .thermalPressure
+                        && warm.snapshot.isWaitingForCurveActivation && alreadyWarm.hardware?.fanStops == 0,
+                     "fair thermal pressure releases stopped fans and prevents a new stop")
+
+        let (disconnecting, _) = start(at: 55)
+        disconnecting.connectionClosed(session)
+        suite.expect(!disconnecting.isCooling && !disconnecting.ownership.marker
+                        && disconnecting.hardware?.restores == 1,
+                     "disconnecting while fans are stopped restores system control")
     }
 
     static func run(_ suite: TestSuite) {
@@ -397,6 +539,7 @@ enum FanControlRecoveryContract {
         checkApplyStopReason(suite)
         checkCurveActivation(suite)
         checkActivationRequestCompatibility(suite)
+        checkFanStop(suite)
         for pendingMarker in [false, true] {
             let idle = Controller()
             idle.isCooling = false

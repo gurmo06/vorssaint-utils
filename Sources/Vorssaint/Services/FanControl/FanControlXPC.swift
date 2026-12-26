@@ -95,6 +95,11 @@ enum FanControlIPC {
         let curveWithCustomHandoff: FanControlConfiguration
     }
 
+    // An older helper must not silently interpret a fan stop as a system handoff.
+    private struct FanStopCurveRequest: Codable {
+        let curveWithFanStop: FanControlConfiguration
+    }
+
     static func encode(_ response: FanControlResponse) -> Data {
         // Every value in this closed response model is JSON encodable. Keeping
         // one deterministic fallback avoids ever violating the XPC reply shape.
@@ -108,6 +113,9 @@ enum FanControlIPC {
 
     static func encode(_ configuration: FanControlConfiguration) -> Data? {
         let encoder = JSONEncoder()
+        if configuration.stopFansWhenCool == true {
+            return try? encoder.encode(FanStopCurveRequest(curveWithFanStop: configuration))
+        }
         if configuration.handoffDelta != nil {
             return try? encoder.encode(CustomHandoffCurveRequest(curveWithCustomHandoff: configuration))
         }
@@ -122,6 +130,7 @@ enum FanControlIPC {
         let configuration = (try? decoder.decode(FanControlConfiguration.self, from: data))
             ?? (try? decoder.decode(ThresholdCurveRequest.self, from: data))?.thresholdCurve
             ?? (try? decoder.decode(CustomHandoffCurveRequest.self, from: data))?.curveWithCustomHandoff
+            ?? (try? decoder.decode(FanStopCurveRequest.self, from: data))?.curveWithFanStop
         guard let configuration,
               FanControlPolicy.validConfiguration(configuration) else { return nil }
         return configuration
